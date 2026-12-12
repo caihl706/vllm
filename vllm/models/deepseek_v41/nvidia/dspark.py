@@ -63,6 +63,7 @@ from .model import (
     DeepseekV4Model,
     DeepseekV4MoE,
     DeepseekV41LLMForCausalLM,
+    _head_quant_config,
     _linear_scale_param_name,
     _use_mega_gate,
     _use_sequence_parallel,
@@ -195,7 +196,14 @@ class DSparkDeepseekV4Model(nn.Module):
             bias=False,
             return_bias=False,
             quant_config=wkv_quant_config,
-            prefix=maybe_prefix(prefix, "context_wkv_proj"),
+            # compressed-tensors matches targets by layer name; the stacked
+            # projection has no checkpoint name, so match as the draft wkv.
+            prefix=(
+                maybe_prefix(prefix, f"layers.{self.num_hidden_layers}.attn.wkv")
+                if wkv_quant_config is not None
+                and wkv_quant_config.get_name() == "compressed-tensors"
+                else maybe_prefix(prefix, "context_wkv_proj")
+            ),
             disable_tp=True,
         )
 
@@ -213,6 +221,7 @@ class DSparkDeepseekV4Model(nn.Module):
             draft_vocab_size,
             config.dspark_markov_rank,
             prefix=maybe_prefix(prefix, "markov_head"),
+            quant_config=_head_quant_config(vllm_config),
         )
         self.confidence_head: DSparkConfidenceHead | None = None
         if getattr(config, "enable_confidence_head", True):

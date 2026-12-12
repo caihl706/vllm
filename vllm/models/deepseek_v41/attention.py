@@ -22,10 +22,12 @@ from vllm.model_executor.layers.linear import (
     MergedColumnParallelLinear,
     ReplicatedLinear,
     RowParallelLinear,
+    UnquantizedLinearMethod,
 )
 from vllm.model_executor.layers.sparse_attn_indexer import SparseAttnIndexer
 from vllm.model_executor.layers.sparse_mqa_indexer import SparseMQAIndexer
 from vllm.model_executor.model_loader.weight_utils import make_attention_sink
+from vllm.model_executor.utils import replace_parameter
 from vllm.models.common.ops import fused_q_kv_rmsnorm
 from vllm.models.common.ops.sequence_parallel import (
     sp_all_gather,
@@ -97,6 +99,19 @@ from vllm.v1.kv_cache_interface import (
 )
 
 logger = init_logger(__name__)
+
+
+class _DequantInt8WoAMethod(UnquantizedLinearMethod):
+    """Expand the channelwise INT8 checkpoint for grouped BF16 projection."""
+
+    def process_weights_after_loading(self, layer: nn.Module) -> None:
+        weight = layer.weight.float() * layer.weight_scale.float().reshape(-1, 1)
+        replace_parameter(layer, "weight", weight.to(layer.params_dtype))
+        for name in ("weight_scale", "input_scale", "input_zero_point", "azp_adj"):
+            if hasattr(layer, name):
+                delattr(layer, name)
+        layer.scheme = None
+        super().process_weights_after_loading(layer)
 
 # From this many tokens, a layer with shard_fused_wqa_wkv set projects one token
 # shard per TP rank and all-gathers the result.
@@ -493,6 +508,8 @@ class DeepseekV4Attention(nn.Module, AttentionLayerBase, ABC):
         )
         self.wo_a.is_bmm = True
         self.wo_a.bmm_batch_size = self.n_local_groups
+        if self.wo_a.weight.dtype == torch.int8:
+            self.wo_a.quant_method = _DequantInt8WoAMethod()
         self._o_proj_block_size = (
             32 if getattr(self.wo_a, "weight_block_size", None) == [1, 32] else 128
         )

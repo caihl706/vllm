@@ -188,6 +188,32 @@ class CompressedTensorsMoEMethod(FusedMoEMethodBase):
                 weight_quant, input_quant, layer.moe_config
             )
         elif quant_config._is_dynamic_token_w4a8_int(weight_quant, input_quant):
+            if get_current_vllm_config().kernel_config.moe_backend == "humming":
+                from vllm.model_executor.layers.quantization.humming import (
+                    HummingLayerQuantizationConfig,
+                    HummingMoEMethod,
+                )
+                from vllm.utils import humming
+
+                weight_schema = humming.BaseWeightSchema.from_config(
+                    {
+                        **weight_quant.model_dump(mode="json"),
+                        "quant_method": "compressed-tensors",
+                        "format": format,
+                    }
+                )
+                input_schema = humming.BaseInputSchema.from_config(
+                    {"quant_method": "humming", "dtype": "int8"}
+                )
+                logger.info_once("Using Humming W4A8 INT8 for routed experts")
+                return HummingMoEMethod(
+                    HummingLayerQuantizationConfig(
+                        weight_schema=weight_schema,
+                        input_schema=input_schema,
+                        allow_input_schema_fallback=False,
+                    ),
+                    layer.moe_config,
+                )
             from .compressed_tensors_moe_w4a8_int8 import (
                 CompressedTensorsW4A8Int8MoEMethod,
             )
